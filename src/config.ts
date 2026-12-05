@@ -11,6 +11,9 @@ export interface AppConfig {
   outboxRelayEnabled: boolean;
 }
 
+/** Secrets that appear in this repository. Anyone can sign tokens with them. */
+const PUBLISHED_JWT_SECRETS = ['local-demo-secret-not-for-production', 'change-me'];
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const required = (name: string): string => {
     const value = env[name];
@@ -18,10 +21,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     return value;
   };
 
+  const jwtSecret = required('JWT_SECRET');
+  if (PUBLISHED_JWT_SECRETS.includes(jwtSecret) && env.ALLOW_DEMO_JWT_SECRET !== 'true') {
+    throw new Error('JWT_SECRET is a published demo value; set a long random one (ALLOW_DEMO_JWT_SECRET=true only for a local demo)');
+  }
+
   return {
     port: Number(env.PORT ?? 3000),
     databaseUrl: required('DATABASE_URL'),
-    jwtSecret: required('JWT_SECRET'),
+    jwtSecret,
     jwtTtlSeconds: Number(env.JWT_TTL_SECONDS ?? 3600),
     kafka: {
       brokers: (env.KAFKA_BROKERS ?? '').split(',').map((b) => b.trim()).filter(Boolean),

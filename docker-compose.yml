@@ -1,5 +1,6 @@
 # Local demo stack: Postgres, a single-node Kafka in KRaft mode (no ZooKeeper) and the API.
-# Works without a .env file; values in .env override the defaults below.
+# Self-contained on purpose: nothing comes from .env (that file is for running the API outside
+# Docker), and only the API is published, on 127.0.0.1, so a local Postgres or Kafka can't clash.
 services:
   postgres:
     image: postgres:17-alpine
@@ -7,8 +8,6 @@ services:
       POSTGRES_USER: leave
       POSTGRES_PASSWORD: leave
       POSTGRES_DB: leave
-    ports:
-      - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,9 +22,9 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
@@ -34,8 +33,6 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 3
-    ports:
-      - "29092:29092"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
       interval: 5s
@@ -44,19 +41,18 @@ services:
 
   api:
     build: .
-    env_file:
-      - path: .env
-        required: false
     environment:
       PORT: 3000
-      DATABASE_URL: ${DATABASE_URL:-postgres://leave:leave@postgres:5432/leave}
-      JWT_SECRET: ${JWT_SECRET:-local-demo-secret-not-for-production}
-      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
-      KAFKA_TOPIC: ${KAFKA_TOPIC:-leave-requests.v1}
+      DATABASE_URL: postgres://leave:leave@postgres:5432/leave
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: leave-requests.v1
+      # A secret published in this file, so the API refuses it unless told this is a local demo.
+      JWT_SECRET: local-demo-secret-not-for-production
+      ALLOW_DEMO_JWT_SECRET: "true"
     # Migrations and demo seed are idempotent, so this is safe on every restart.
     command: ["sh", "-c", "node dist/database/migrate.js && node dist/database/seed.js && exec node dist/main.js"]
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       postgres:
         condition: service_healthy

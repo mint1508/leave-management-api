@@ -11,6 +11,9 @@ export async function hashPassword(password: string): Promise<string> {
   return ['scrypt', salt.toString('base64'), key.toString('base64')].join('$');
 }
 
+/** The hash of a random password nobody knows. Checking against it costs the same as a real check. */
+export const DUMMY_HASH = 'scrypt$NqFwOEK8nIsq+je4gV1pVw==$p5ZYEqxmltm30e5l70bgntJrRZSdpfYbLPmAwfq8iaI=';
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [scheme, salt, key] = stored.split('$');
   if (scheme !== 'scrypt' || !salt || !key) return false;

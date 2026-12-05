@@ -5,7 +5,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { IsEmail, IsString } from 'class-validator';
 import { Repository } from 'typeorm';
 import { Public } from './auth-user';
-import { verifyPassword } from './password';
+import { DUMMY_HASH, verifyPassword } from './password';
 import { Employee } from '../employees/employee.entity';
 
 class LoginDto {
@@ -41,10 +41,10 @@ export class AuthController {
       .where('e.email = :email', { email: dto.email.toLowerCase() })
       .getOne();
 
-    // Same error for unknown email and wrong password, so the endpoint doesn't reveal accounts.
-    if (!employee?.passwordHash || !(await verifyPassword(dto.password, employee.passwordHash))) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
+    // Same error, and the same scrypt work, for an unknown email as for a wrong password, so neither
+    // the response nor its timing reveals which accounts exist.
+    const valid = await verifyPassword(dto.password, employee?.passwordHash ?? DUMMY_HASH);
+    if (!employee || !valid) throw new UnauthorizedException('Invalid email or password');
     return { accessToken: await this.jwt.signAsync({ sub: employee.id, role: employee.role }) };
   }
 }

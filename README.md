@@ -20,10 +20,10 @@ to that URL for Swagger UI, or run the scripted walkthrough in the terminal:
 ./scripts/demo.sh
 ```
 
-**On your machine** (Docker with Compose v2.24+, nothing else):
+**On your machine** (Docker with Compose v2, nothing else):
 
 ```bash
-docker compose up --build   # migrates, seeds demo data, starts the API on :3000
+docker compose up --build   # migrates, seeds demo data, starts the API on 127.0.0.1:3000
 ./scripts/demo.sh           # in a second terminal; uses curl and Node
 ```
 
@@ -83,7 +83,7 @@ Needs Node 22.9+ and PostgreSQL 13+ (the `btree_gist` extension ships with Postg
 
 ```bash
 npm ci
-cp .env.example .env            # point DATABASE_URL at your database; empty KAFKA_BROKERS is fine
+cp .env.example .env            # set DATABASE_URL, and JWT_SECRET to e.g. `openssl rand -hex 32`
 npm run build
 npm run migrate && npm run seed
 npm start
@@ -222,6 +222,9 @@ needs that either.
 ("only managers and HR can approve"). Whether *this* manager may approve *this* request depends on
 data (is the requester a direct report?), so that check sits in the service, as a pure function
 (`denyReason`) with its own unit tests. JWTs carry `sub` and `role` and expire after an hour.
+The API refuses to start with a JWT secret that appears in this repository unless
+`ALLOW_DEMO_JWT_SECRET=true`, which only the compose demo sets. Login runs scrypt against a dummy
+hash when the email is unknown, so response time doesn't reveal which accounts exist.
 
 **Hand-written SQL migrations.** `synchronize` is off. The schema relies on things TypeORM's
 diffing doesn't model well (an exclusion constraint, partial indexes, check constraints), so the
