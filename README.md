@@ -13,8 +13,8 @@ approvals, balances, notifications and reporting. NestJS, TypeORM, PostgreSQL an
 ## Try it in 1 minute
 
 **In the browser:** click *Open in GitHub Codespaces* above. The container starts Postgres,
-Kafka and the API by itself (first build takes a few minutes), then opens port 3000. Add `/docs`
-to that URL for Swagger UI, or run the scripted walkthrough in the terminal:
+Kafka and the API by itself (first build takes a few minutes), then opens port 3000, which
+lands on Swagger UI. Or run the scripted walkthrough in the terminal:
 
 ```bash
 ./scripts/demo.sh
@@ -27,9 +27,15 @@ docker compose up --build   # migrates, seeds demo data, starts the API on 127.0
 ./scripts/demo.sh           # in a second terminal; uses curl and Node
 ```
 
-Swagger UI is at http://localhost:3000/docs. The walkthrough logs in as an employee, books three days, shows the days reserved on the
-balance, gets a 403 trying to self-approve, approves as the manager, shows the days moved to
-*used*, then waits for the notification that went outbox → Kafka → consumer → database.
+Swagger UI is at http://localhost:3000 (it redirects to `/docs`). Only the API is published, and
+only on 127.0.0.1; Postgres and Kafka stay inside the compose network, so local installs of
+either don't clash with it.
+
+The walkthrough logs in as an employee, books three days and shows them reserved on the balance.
+The employee gets a 403 trying to approve (only managers and HR may), and so does the manager
+trying to approve a day they booked for themselves (nobody decides their own request). The
+manager then approves the employee's request, the days move to *used*, and the script waits for
+the notification that went outbox → Kafka → consumer → database.
 
 Demo logins, all with password `demo1234`:
 
@@ -37,7 +43,8 @@ Demo logins, all with password `demo1234`:
 |---|---|---|
 | `employee@example.com` | employee | Engineering, reports to the manager below |
 | `manager@example.com` | manager | Engineering; approves `employee@` and `bao.le@` |
-| `hr@example.com` | hr | Can approve anyone's request, run reports and year-end |
+| `hr@example.com` | hr | Can approve anyone else's request, run reports and year-end |
+| `linh.tran@example.com` | hr | Reports to `hr@`; the second HR person, so HR requests can be decided |
 | `bao.le@example.com`, `tom.reyes@example.com` | employee | Have seeded requests |
 | `support.lead@example.com` | manager | Customer Support; cannot touch Engineering requests |
 
@@ -50,7 +57,8 @@ In Swagger: `POST /auth/login`, copy `accessToken`, click **Authorize**.
   carry-over cap.
 - **Leave requests** move through `pending → approved | rejected | cancelled` (and
   `approved → cancelled` before the leave starts). Managers decide for direct reports, HR can
-  decide for anyone, nobody decides their own.
+  decide for anyone, and nobody decides their own, so an HR person's request goes to another HR
+  person.
 - **Balances** per employee, policy and year: entitled, carried over, pending, used, available.
   HR closes a finished year, carrying unused days forward up to the policy cap (pending days count
   as spent, so approving them later can't pay them out twice).
@@ -102,15 +110,19 @@ DATABASE_URL=postgres://localhost/leave_test npm run test:e2e   # integration, r
 ```
 
 - **Unit:** state machine and who-can-act rules, balance moves per transition, entitlement and
-  carry-over, working-day counting, the role guard, the outbox relay against a fake store and
-  publisher, and the event → notification rules.
+  carry-over, working-day counting, the role guard, config and login checks, the outbox relay
+  against a fake store and publisher (outage vs. rejected event, parking), event validation and
+  the event → notification rules, and which consumer errors are retried or dead-lettered.
 - **Integration** (`test/`): the real `AppModule` over HTTP against Postgres, schema built from
   the migrations. Covers the full request lifecycle, RBAC, validation and error shape, and the
   races: five simultaneous overlapping requests (exactly one wins), four simultaneous requests
   against a five-day balance (exactly two fit), manager and HR approving at the same moment
-  (exactly one applies). Also the relay against real rows, consumer idempotency under
-  redelivery, the month-split report and the year-end close. Kafka is replaced by an in-memory
-  publisher; the global setup **drops and recreates the `public` schema** of that database, and refuses to run unless its name contains `test`.
+  (exactly one applies). Also the relay against real rows (leases, concurrent claims, parking),
+  consumer idempotency under redelivery and dead-lettering, booting with an unreachable broker,
+  the month-split report (also in a time zone with DST at midnight) and the year-end close.
+  Kafka is replaced by an in-memory publisher and the relay's poller is off, so tests drive it
+  explicitly. The global setup **drops and recreates the `public` schema** of that database, and
+  refuses to run unless its name contains `test`.
 - **CI** runs lint, typecheck, unit tests, build, the integration suite against a Postgres
   service container, and finally `docker compose up` plus `scripts/demo.sh`, which is the only
   place the real Kafka path is exercised.
@@ -232,7 +244,9 @@ migration is plain SQL. The integration tests build their schema from it, so a b
 fails CI.
 
 **Reporting in SQL.** `generate_series` expands each approved request into days, drops weekends
-and groups by team, month and policy, so leave spanning two months lands in both. Fine for
+and groups by team, month and policy, so leave spanning two months lands in both. The days are
+`start_date + 0..n` integer offsets: a date series stepped by `interval '1 day'` is `timestamptz`,
+and in a server time zone where DST skips midnight it silently loses a day. Fine for
 thousands of requests a year. Past that I'd maintain a daily or monthly rollup table, written by
 another consumer of the same Kafka topic, and query that instead.
 

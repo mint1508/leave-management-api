@@ -37,7 +37,9 @@ export class ReportingService {
 
   /**
    * Approved working days per team, month and policy. Requests spanning two months are split
-   * day by day, so March-April leave counts in both months correctly.
+   * day by day, so March-April leave counts in both months correctly. Days are generated as date
+   * + integer offsets: a date series stepped by an interval is timestamptz, and on a server whose
+   * time zone skips midnight for DST it loses a day.
    */
   async leaveTaken(user: AuthUser, query: LeaveTakenQuery): Promise<LeaveTakenRow[]> {
     const teamId = user.role === 'hr' ? (query.teamId ?? null) : (await this.employees.get(user.id)).teamId;
@@ -54,7 +56,7 @@ export class ReportingService {
          JOIN employees e ON e.id = r.employee_id
          JOIN teams t ON t.id = e.team_id
          JOIN leave_policies p ON p.id = r.policy_id
-         CROSS JOIN LATERAL generate_series(r.start_date, r.end_date, interval '1 day') AS d(day)
+         CROSS JOIN LATERAL (SELECT r.start_date + i AS day FROM generate_series(0, r.end_date - r.start_date) AS i) d
         WHERE r.status = 'approved'
           AND r.start_date <= $2::date AND r.end_date >= $1::date
           AND d.day BETWEEN $1::date AND $2::date

@@ -122,3 +122,4 @@ export const PEER = 'bao.le@example.com';
 export const MANAGER = 'manager@example.com';
 export const OTHER_MANAGER = 'support.lead@example.com';
 export const HR = 'hr@example.com';
+export const OTHER_HR = 'linh.tran@example.com';

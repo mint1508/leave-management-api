@@ -20,6 +20,8 @@ const TEAMS = ['People Ops', 'Engineering', 'Customer Support'];
 
 const PEOPLE: { email: string; name: string; role: Role; team: string; manager?: string; hiredOn: string }[] = [
   { email: 'hr@example.com', name: 'Mai Nguyen', role: 'hr', team: 'People Ops', hiredOn: '2019-04-01' },
+  // Nobody decides their own request, so HR's own requests need a second HR person.
+  { email: 'linh.tran@example.com', name: 'Linh Tran', role: 'hr', team: 'People Ops', manager: 'hr@example.com', hiredOn: '2021-10-04' },
   { email: 'manager@example.com', name: 'Duc Pham', role: 'manager', team: 'Engineering', manager: 'hr@example.com', hiredOn: '2020-02-03' },
   { email: 'employee@example.com', name: 'An Vo', role: 'employee', team: 'Engineering', manager: 'manager@example.com', hiredOn: '2022-09-12' },
   { email: 'bao.le@example.com', name: 'Bao Le', role: 'employee', team: 'Engineering', manager: 'manager@example.com', hiredOn: '2023-01-09' },

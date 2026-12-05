@@ -1,4 +1,4 @@
-import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_MANAGER, PEER, resetData, type TestContext, YEAR } from './helpers';
+import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_MANAGER, PEER, resetData, type TestContext, testDatabaseUrl, YEAR } from './helpers';
 import { parseLeaveEvent } from '../src/notifications/notification-rules';
 import { NotificationsConsumer } from '../src/notifications/notifications.consumer';
 import { NotificationsService } from '../src/notifications/notifications.service';
@@ -166,6 +166,31 @@ describe('Outbox, notifications and reports (e2e)', () => {
       expect(managerView.body.map((r: { teamName: string }) => r.teamName)).toEqual(['Customer Support']);
 
       await ctx.http().get(`/reports/leave-taken?year=${YEAR}`).set(auth(ctx, EMPLOYEE)).expect(403);
+    });
+
+    it('counts every day whatever the session time zone, even across a DST change at midnight', async () => {
+      // Chile moves its clocks forward at midnight on Sunday 2031-09-07, so that midnight doesn't exist.
+      const url = new URL(testDatabaseUrl());
+      url.searchParams.set('options', '-c TimeZone=America/Santiago');
+      const santiago = await createTestApp({ DATABASE_URL: url.toString() });
+      try {
+        const [{ zone }] = await santiago.db.query(`SELECT current_setting('TimeZone') AS zone`);
+        expect(zone).toBe('America/Santiago');
+
+        const created = await santiago
+          .http()
+          .post('/leave-requests')
+          .set(auth(santiago, EMPLOYEE))
+          .send({ policyId: santiago.annualPolicyId, startDate: '2031-09-05', endDate: '2031-09-09' })
+          .expect(201);
+        await santiago.http().post(`/leave-requests/${created.body.id}/approve`).set(auth(santiago, HR)).send({}).expect(200);
+
+        // Friday to Tuesday: five calendar days, three working days, the last one after the change.
+        const res = await santiago.http().get('/reports/leave-taken?year=2031').set(auth(santiago, HR)).expect(200);
+        expect(res.body).toEqual([expect.objectContaining({ month: '2031-09', policyCode: 'ANNUAL', days: 3 })]);
+      } finally {
+        await santiago.app.close();
+      }
     });
   });
 

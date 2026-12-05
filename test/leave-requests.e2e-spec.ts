@@ -1,4 +1,4 @@
-import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_MANAGER, PEER, resetData, type TestContext, YEAR } from './helpers';
+import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_HR, OTHER_MANAGER, PEER, resetData, type TestContext, YEAR } from './helpers';
 
 describe('Leave requests (e2e)', () => {
   let ctx: TestContext;
@@ -109,12 +109,19 @@ describe('Leave requests (e2e)', () => {
       await ctx.http().get(`/leave-requests/${created.body.id}`).set(auth(ctx, MANAGER)).expect(200);
     });
 
-    it('lets HR override for anyone but not for their own request', async () => {
+    it('lets HR override for anyone, but an HR request needs another HR person', async () => {
       const created = await submit(EMPLOYEE, monday(3), monday(3)).expect(201);
       await ctx.http().post(`/leave-requests/${created.body.id}/approve`).set(auth(ctx, HR)).send({}).expect(200);
 
       const own = await submit(HR, monday(3), monday(3)).expect(201);
-      await ctx.http().post(`/leave-requests/${own.body.id}/approve`).set(auth(ctx, HR)).send({}).expect(403);
+      const res = await ctx.http().post(`/leave-requests/${own.body.id}/approve`).set(auth(ctx, HR)).send({}).expect(403);
+      expect(res.body.message).toBe('You cannot approve or reject your own leave request');
+      await ctx.http().post(`/leave-requests/${own.body.id}/approve`).set(auth(ctx, OTHER_HR)).send({}).expect(200);
+    });
+
+    it('stops a manager deciding their own request', async () => {
+      const own = await submit(MANAGER, monday(3), monday(3)).expect(201);
+      await ctx.http().post(`/leave-requests/${own.body.id}/approve`).set(auth(ctx, MANAGER)).send({}).expect(403);
     });
 
     it('scopes lists: mine, reports, and all for HR only', async () => {

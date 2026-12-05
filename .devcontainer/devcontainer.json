@@ -9,7 +9,7 @@
   "postStartCommand": "docker compose up -d --build --wait",
   "forwardPorts": [3000],
   "portsAttributes": {
-    "3000": { "label": "API (Swagger UI at /docs)", "onAutoForward": "openBrowser" }
+    "3000": { "label": "API (opens Swagger UI)", "onAutoForward": "openBrowser" }
   },
   "customizations": {
     "vscode": {

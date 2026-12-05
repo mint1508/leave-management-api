@@ -23,7 +23,8 @@ export interface Actor {
 /**
  * Who may act on a request. Returns a reason when the actor is not allowed, otherwise null.
  * Managers decide for their direct reports; HR can decide for anyone (the override), but nobody
- * decides their own request. Only the requester can cancel.
+ * decides their own request, so an HR person's request is decided by another HR person. Only the
+ * requester can cancel.
  */
 export function denyReason(action: LeaveAction, actor: Actor, requester: { id: string; managerId: string | null }): string | null {
   if (action === 'cancel') {

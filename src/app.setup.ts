@@ -27,4 +27,6 @@ export function setupSwagger(app: INestApplication): void {
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, config), {
     swaggerOptions: { persistAuthorization: true },
   });
+  // Browsers and Codespaces open the root URL; send them to the docs rather than a 404.
+  app.getHttpAdapter().get('/', (_req: unknown, res: { redirect: (url: string) => void }) => res.redirect('/docs'));
 }
