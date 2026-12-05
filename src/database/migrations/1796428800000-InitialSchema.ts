@@ -44,8 +44,9 @@ export class InitialSchema1796428800000 implements MigrationInterface {
         created_at timestamptz NOT NULL DEFAULT now()
       )`);
 
-    // The CHECKs are the last line of defence against overdrawing: a buggy or racing update
-    // fails the transaction instead of leaving a negative balance.
+    // The CHECKs only stop a column going negative. The real invariant, used + pending <= entitled +
+    // carried over, can't be a CHECK because entitlement is derived, not stored: reserve() enforces it
+    // with a conditional UPDATE, and the year-end close never cuts carry-over below what is booked.
     await q.query(`
       CREATE TABLE leave_balances (
         employee_id uuid NOT NULL REFERENCES employees (id),

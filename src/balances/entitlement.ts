@@ -33,8 +33,19 @@ export function available(entitled: number, balance: { carriedOverDays: number; 
   return entitled + balance.carriedOverDays - balance.usedDays - balance.pendingDays;
 }
 
-/** Unused days moved into the next year, capped by the policy. Pending days are not carried. */
-export function carryOver(policy: PolicyTerms, entitled: number, balance: { carriedOverDays: number; usedDays: number }): number {
-  const unused = entitled + balance.carriedOverDays - balance.usedDays;
-  return Math.min(policy.carryOverCapDays, Math.max(0, unused));
+/**
+ * Unused days moved into the next year, capped by the policy. Pending days count as spent: they
+ * may still be approved after the close, and must not be paid out twice.
+ */
+export function carryOver(
+  policy: PolicyTerms,
+  entitled: number,
+  balance: { carriedOverDays: number; usedDays: number; pendingDays: number },
+): number {
+  return Math.min(policy.carryOverCapDays, Math.max(0, available(entitled, balance)));
+}
+
+/** Carry-over that a year's bookings already rely on: whatever is booked beyond its own entitlement. */
+export function carryOverInUse(entitled: number, balance: { usedDays: number; pendingDays: number }): number {
+  return Math.max(0, balance.usedDays + balance.pendingDays - entitled);
 }

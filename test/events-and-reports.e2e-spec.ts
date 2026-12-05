@@ -107,18 +107,61 @@ describe('Outbox, notifications and reports (e2e)', () => {
   });
 
   describe('year end', () => {
-    it('carries unused days into next year up to the policy cap, and is safe to re-run', async () => {
-      await submitAndApprove(EMPLOYEE, monday(3), monday(3, 2, 4)); // three full weeks: 15 of 18 days
-      for (let i = 0; i < 2; i++) {
-        await ctx.http().post('/balances/close-year').set(auth(ctx, HR)).send({ year: YEAR }).expect(201);
-      }
+    // Closing needs a year that has ended, and leave can't be booked in the past, so the closing
+    // year's balances are written directly.
+    const THIS_YEAR = YEAR - 1;
+    const LAST_YEAR = YEAR - 2;
 
-      const next = await ctx.http().get(`/balances?year=${YEAR + 1}`).set(auth(ctx, EMPLOYEE)).expect(200);
-      const annual = next.body.find((b: { policyCode: string }) => b.policyCode === 'ANNUAL');
-      expect(annual.carriedOver).toBe(3);
+    const setBalance = (email: string, year: number, used: number, pending = 0) =>
+      ctx.db.query(
+        `INSERT INTO leave_balances (employee_id, policy_id, year, used_days, pending_days) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (employee_id, policy_id, year) DO UPDATE SET used_days = $4, pending_days = $5`,
+        [ctx.ids[email], ctx.annualPolicyId, year, used, pending],
+      );
+    const closeYear = (year: number) => ctx.http().post('/balances/close-year').set(auth(ctx, HR)).send({ year });
+    const annual = async (email: string, year: number) => {
+      const res = await ctx.http().get(`/balances?year=${year}&employeeId=${ctx.ids[email]}`).set(auth(ctx, HR)).expect(200);
+      return res.body.find((b: { policyCode: string }) => b.policyCode === 'ANNUAL');
+    };
 
-      const peer = await ctx.http().get(`/balances?year=${YEAR + 1}&employeeId=${ctx.ids[PEER]}`).set(auth(ctx, HR)).expect(200);
-      expect(peer.body.find((b: { policyCode: string }) => b.policyCode === 'ANNUAL').carriedOver).toBe(5);
+    it('carries unused days up to the cap, counting pending days as spent', async () => {
+      // 15 days taken and 3 still waiting for a decision when the year is closed.
+      await setBalance(EMPLOYEE, LAST_YEAR, 15, 3);
+      const [{ id }] = await ctx.db.query(
+        `INSERT INTO leave_requests (employee_id, policy_id, start_date, end_date, days, status)
+         VALUES ($1, $2, $3, $4, 3, 'pending') RETURNING id`,
+        [ctx.ids[EMPLOYEE], ctx.annualPolicyId, `${LAST_YEAR}-12-22`, `${LAST_YEAR}-12-24`],
+      );
+
+      await closeYear(LAST_YEAR).expect(201);
+      expect(await annual(EMPLOYEE, THIS_YEAR)).toMatchObject({ carriedOver: 0 });
+      expect(await annual(PEER, THIS_YEAR)).toMatchObject({ carriedOver: 5 });
+
+      // Approving them afterwards doesn't pay the same days out twice, and a re-run agrees.
+      await ctx.http().post(`/leave-requests/${id}/approve`).set(auth(ctx, MANAGER)).send({}).expect(200);
+      await closeYear(LAST_YEAR).expect(201);
+      expect(await annual(EMPLOYEE, LAST_YEAR)).toMatchObject({ used: 18, pending: 0, available: 0 });
+      expect(await annual(EMPLOYEE, THIS_YEAR)).toMatchObject({ carriedOver: 0 });
+    });
+
+    it('never lowers carry-over below what the new year has already booked against it', async () => {
+      await setBalance(EMPLOYEE, LAST_YEAR, 10);
+      await closeYear(LAST_YEAR).expect(201);
+      expect(await annual(EMPLOYEE, THIS_YEAR)).toMatchObject({ carriedOver: 5 });
+
+      // 21 days booked this year, 3 of them on carry-over. Then HR drops the cap to zero and re-runs.
+      await setBalance(EMPLOYEE, THIS_YEAR, 21);
+      await ctx.http().patch(`/leave-policies/${ctx.annualPolicyId}`).set(auth(ctx, HR)).send({ carryOverCapDays: 0 }).expect(200);
+      await closeYear(LAST_YEAR).expect(201);
+
+      expect(await annual(EMPLOYEE, THIS_YEAR)).toMatchObject({ carriedOver: 3, available: 0 });
+      expect(await annual(PEER, THIS_YEAR)).toMatchObject({ carriedOver: 0 });
+    });
+
+    it('only closes a year that has ended', async () => {
+      const res = await closeYear(THIS_YEAR).expect(400);
+      expect(res.body.message).toMatch(/has not ended/);
+      await closeYear(YEAR).expect(400);
     });
   });
 });

@@ -1,10 +1,10 @@
-import { Injectable, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, type EntityManager, Repository } from 'typeorm';
-import { available, carryOver, entitlement } from './entitlement';
+import { available, carryOver, carryOverInUse, entitlement } from './entitlement';
 import { LeaveBalance } from './leave-balance.entity';
 import type { AuthUser } from '../auth/auth-user';
-import { todayUtc } from '../common/dates';
+import { todayUtc, yearOf } from '../common/dates';
 import { Employee } from '../employees/employee.entity';
 import { EmployeesService } from '../employees/employees.service';
 import { LeavePolicy } from '../leave-policies/leave-policy.entity';
@@ -105,25 +105,41 @@ export class BalancesService {
   }
 
   /**
-   * Opens `fromYear + 1` with each employee's capped carry-over. Safe to re-run: it overwrites
-   * the carried-over figure rather than adding to it.
+   * Opens `fromYear + 1` with each employee's capped carry-over. Only a year that has ended can be
+   * closed. Re-running recomputes the figure (a request rejected since the last run raises it),
+   * but never lowers it below what is already booked against it in the new year.
    */
   async closeYear(fromYear: number): Promise<{ year: number; balancesWritten: number }> {
+    if (fromYear >= yearOf(todayUtc())) {
+      throw new BadRequestException(`${fromYear} has not ended yet; only past years can be closed`);
+    }
+    const toYear = fromYear + 1;
+
     return this.dataSource.transaction(async (manager) => {
       // One connection per transaction, so these run one after another.
       const employees = await manager.find(Employee);
       const policies = await manager.find(LeavePolicy);
-      const rows = await manager.findBy(LeaveBalance, { year: fromYear });
+      // Decisions still landing on the closing year wait for this transaction (FOR SHARE), and no
+      // booking in the new year slips in between reading it and writing carry-over (FOR UPDATE).
+      const closing = await manager.find(LeaveBalance, { where: { year: fromYear }, lock: { mode: 'pessimistic_read' } });
+      const opened = await manager.find(LeaveBalance, {
+        where: { year: toYear },
+        order: { employeeId: 'ASC', policyId: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
 
       const next = employees.flatMap((employee) =>
         policies.map((policy) => {
-          const row = rows.find((r) => r.employeeId === employee.id && r.policyId === policy.id);
-          const entitled = entitlement(policy, employee.hiredOn, fromYear, `${fromYear}-12-31`);
+          const find = (rows: LeaveBalance[]) => rows.find((r) => r.employeeId === employee.id && r.policyId === policy.id);
+          const from = find(closing) ?? { carriedOverDays: 0, usedDays: 0, pendingDays: 0 };
+          const to = find(opened) ?? { usedDays: 0, pendingDays: 0 };
+          const carry = carryOver(policy, entitlement(policy, employee.hiredOn, fromYear, `${fromYear}-12-31`), from);
+          const inUse = carryOverInUse(entitlement(policy, employee.hiredOn, toYear, `${toYear}-12-31`), to);
           return {
             employeeId: employee.id,
             policyId: policy.id,
-            year: fromYear + 1,
-            carriedOverDays: carryOver(policy, entitled, row ?? { carriedOverDays: 0, usedDays: 0 }),
+            year: toYear,
+            carriedOverDays: Math.max(carry, inUse),
             pendingDays: 0,
             usedDays: 0,
           };
@@ -139,7 +155,7 @@ export class BalancesService {
           .orUpdate(['carried_over_days'], ['employee_id', 'policy_id', 'year'])
           .execute();
       }
-      return { year: fromYear + 1, balancesWritten: next.length };
+      return { year: toYear, balancesWritten: next.length };
     });
   }
 }

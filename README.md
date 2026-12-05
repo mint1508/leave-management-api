@@ -52,7 +52,8 @@ In Swagger: `POST /auth/login`, copy `accessToken`, click **Authorize**.
   `approved → cancelled` before the leave starts). Managers decide for direct reports, HR can
   decide for anyone, nobody decides their own.
 - **Balances** per employee, policy and year: entitled, carried over, pending, used, available.
-  A year-end job carries unused days forward up to the policy cap.
+  HR closes a finished year, carrying unused days forward up to the policy cap (pending days count
+  as spent, so approving them later can't pay them out twice).
 - **Notifications**: each state change is published to Kafka through a transactional outbox; a
   consumer turns events into in-app notifications.
 - **Reporting**: approved leave per team, month and policy, computed in SQL.
@@ -135,7 +136,7 @@ All endpoints except login and health need `Authorization: Bearer <token>`. List
 | POST | `/leave-requests/:id/reject` | their manager, hr | `{ note? }` |
 | POST | `/leave-requests/:id/cancel` | requester | pending, or approved and not started |
 | GET | `/balances?employeeId=&year=` | self, their manager, hr | per policy |
-| POST | `/balances/close-year` | hr | `{ year }`: carry over into `year + 1` |
+| POST | `/balances/close-year` | hr | `{ year }` (must have ended): carry over into `year + 1` |
 | GET | `/notifications` | any | yours, newest first |
 | GET | `/reports/leave-taken?year=&teamId=` | manager (own team), hr | days per team, month, policy |
 | GET | `/health` | anyone | checks the database |
@@ -154,8 +155,9 @@ committed row, so two requests can't both spend the last days. Zero rows updated
 enough balance. Status changes work the same way: `UPDATE … SET status = 'approved' WHERE id = :id
 AND status = 'pending'`. The authorization and state-machine checks run in TypeScript before
 that, and the `status = :from` condition guarantees nobody changed the row in between. No
-explicit locks, no lock ordering to get wrong, one round trip each. `CHECK (… >= 0)` constraints
-on the balance columns back this up.
+explicit locks, no lock ordering to get wrong, one round trip each. The `CHECK (… >= 0)`
+constraints on the balance columns only stop a column going negative: the full invariant (used +
+pending ≤ entitled + carried over) can't be a `CHECK`, because entitlement isn't stored (see below).
 
 **Overlap is a database constraint.** `EXCLUDE USING gist (employee_id WITH =, daterange(start_date,
 end_date, '[]') WITH &&) WHERE (status IN ('pending', 'approved'))`. An application-level "is
@@ -169,7 +171,17 @@ approval. Approval moves days from pending to used; rejection or cancellation re
 **Entitlement is derived, not stored.** It is computed from the policy, hire date and year
 (pro-rated, with monthly accrual up to the month the leave ends). The balance row only stores
 what actually happened: carried over, pending and used. A policy change applies without a
-backfill. Monthly accrual lets you book leave you will have earned by the time you take it.
+backfill; the flip side is that cutting an allowance mid-year can leave a balance negative, which
+is shown rather than prevented. Monthly accrual lets you book leave you will have earned by the
+time you take it.
+
+**Year-end close.** `POST /balances/close-year` only accepts a year that has ended, so nothing new
+can be booked into it. Carry-over is entitled + carried − used − pending, capped by the policy:
+a request still pending at the close may be approved later, and counting it as spent means those
+days can't also be carried. In one transaction, the closing year's rows are read `FOR SHARE` (a
+late decision waits) and the new year's `FOR UPDATE` (no booking slips in). Re-running is allowed
+and recomputes the figure, but never sets it below what the new year has already booked beyond
+its own entitlement, so a lowered cap can't leave anyone with a negative balance.
 
 **Transactional outbox, not a direct publish.** Publishing to Kafka inside the request has two
 failure modes: the DB commits and the publish fails (an approval nobody hears about), or the

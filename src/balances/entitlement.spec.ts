@@ -1,4 +1,4 @@
-import { available, carryOver, entitlement, type PolicyTerms } from './entitlement';
+import { available, carryOver, carryOverInUse, entitlement, type PolicyTerms } from './entitlement';
 
 const upfront: PolicyTerms = { annualAllowanceDays: 18, accrual: 'upfront', carryOverCapDays: 5 };
 const monthly: PolicyTerms = { annualAllowanceDays: 18, accrual: 'monthly', carryOverCapDays: 0 };
@@ -37,14 +37,28 @@ describe('available', () => {
 
 describe('carryOver', () => {
   it('caps unused days at the policy limit', () => {
-    expect(carryOver(upfront, 18, { carriedOverDays: 2, usedDays: 4 })).toBe(5);
+    expect(carryOver(upfront, 18, { carriedOverDays: 2, usedDays: 4, pendingDays: 0 })).toBe(5);
   });
 
   it('carries what is left when under the cap', () => {
-    expect(carryOver(upfront, 18, { carriedOverDays: 0, usedDays: 15 })).toBe(3);
+    expect(carryOver(upfront, 18, { carriedOverDays: 0, usedDays: 15, pendingDays: 0 })).toBe(3);
+  });
+
+  it('counts pending days as spent', () => {
+    expect(carryOver(upfront, 18, { carriedOverDays: 0, usedDays: 15, pendingDays: 3 })).toBe(0);
   });
 
   it('never carries a negative balance', () => {
-    expect(carryOver(upfront, 9, { carriedOverDays: 0, usedDays: 12 })).toBe(0);
+    expect(carryOver(upfront, 9, { carriedOverDays: 0, usedDays: 12, pendingDays: 0 })).toBe(0);
+  });
+});
+
+describe('carryOverInUse', () => {
+  it('is what is booked beyond the entitlement', () => {
+    expect(carryOverInUse(18, { usedDays: 16, pendingDays: 4 })).toBe(2);
+  });
+
+  it('is zero while bookings fit the entitlement', () => {
+    expect(carryOverInUse(18, { usedDays: 10, pendingDays: 0 })).toBe(0);
   });
 });

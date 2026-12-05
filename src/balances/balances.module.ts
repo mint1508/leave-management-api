@@ -42,7 +42,7 @@ export class BalancesController {
     return this.balances.forEmployee(user, query.employeeId ?? user.id, query.year ?? yearOf(todayUtc()));
   }
 
-  /** Year-end job: carries unused days (up to each policy's cap) into the next year. */
+  /** Year-end job for a year that has ended: carries unused days (up to each policy's cap) into the next. */
   @Roles('hr')
   @Post('close-year')
   closeYear(@Body() dto: CloseYearDto) {
