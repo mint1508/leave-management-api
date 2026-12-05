@@ -46,7 +46,7 @@ runs in its terminal.
 
 ## Key decisions
 
-- **[Conditional updates and an exclusion constraint, no explicit locks](#conditional-updates-not-row-locks).** Integration tests fire real concurrent requests at both.
+- **[Conditional updates and an exclusion constraint, no explicit locks](#conditional-updates-not-row-locks).** Integration tests fire real concurrent requests at both, and a [load test](#load-test) in CI sends 100 overlapping requests at once: 1 created, 99 rejected.
 - **[Transactional outbox with leases](#transactional-outbox).** The relay claims with `SKIP LOCKED` and a lease, publishes outside a transaction, and parks events Kafka keeps rejecting.
 - **[Idempotent consumer with a dead-letter table](#idempotent-consumer-and-dead-letters).** Duplicates are skipped; messages that can never be processed don't block the partition.
 - **[Authorization in two layers](#two-layers-of-access-control).** A role guard for coarse rules, a pure, unit-tested function for "may *this* manager decide *this* request".
@@ -284,8 +284,26 @@ DATABASE_URL=postgres://localhost/leave_test npm run test:e2e   # integration, r
   explicitly. The global setup **drops and recreates the `public` schema** of that database, and
   refuses to run unless its name contains `test`.
 - **CI** runs lint, typecheck, unit tests, build, the integration suite against a Postgres
-  service container, and finally `docker compose up` plus `scripts/demo.sh`, which is the only
-  place the real Kafka path is exercised.
+  service container, and finally `docker compose up` plus `scripts/demo.sh` and the load test
+  below, which are the only place the real Kafka path is exercised.
+
+### Load test
+
+`npm run loadtest` (or `node scripts/loadtest.mjs`, Node 22+, no dependencies) runs against a
+running stack and exits non-zero if any invariant breaks; CI runs it after the demo. It books dates
+two years out and cancels what it booked, so it can be re-run. From the CI run of 2026-12-05:
+
+| scenario | result |
+|---|---|
+| 100 overlapping requests for one employee, all at once | 1 created, 99 rejected with 409 |
+| 40 one-day requests against a 10-day balance, all at once | 10 created, 30 rejected with 422 |
+| manager approves, HR approves and manager rejects each of those 10 at the same moment, while 20 more requests arrive | exactly 1 decision applied per request (20 got 409); 8 approved, 2 rejected, 2 new requests fit in the freed days; `used` and `pending` match the stored requests |
+| 500 submits, then 500 approvals, then 500 cancellations, 20 in flight, 7 users | ~260–310 req/s, p95 86–108 ms, all succeeded |
+| outbox | 1,534 events written, drained 0.8 s after the last request, none parked; 10 decisions became exactly 10 notifications through Kafka |
+
+Client, API, Postgres and Kafka share one GitHub Actions runner, so the throughput numbers only
+show the order of magnitude. The balance is polled during the bursts but the bursts are short (5
+samples), so "never negative" rests mostly on the final consistency checks and the constraints.
 
 ## Not done (yet)
 
