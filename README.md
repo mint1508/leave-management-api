@@ -90,7 +90,8 @@ npm start
 ```
 
 Without Kafka the API works normally; events wait in `outbox_events` and the relay logs that
-it is not configured.
+it is not configured. `GET /health` shows the Kafka consumer's state and how many events are
+waiting.
 
 ## Tests
 
@@ -139,7 +140,7 @@ All endpoints except login and health need `Authorization: Bearer <token>`. List
 | POST | `/balances/close-year` | hr | `{ year }` (must have ended): carry over into `year + 1` |
 | GET | `/notifications` | any | yours, newest first |
 | GET | `/reports/leave-taken?year=&teamId=` | manager (own team), hr | days per team, month, policy |
-| GET | `/health` | anyone | checks the database |
+| GET | `/health` | anyone | database check, Kafka consumer state, outbox backlog |
 
 Errors always look like `{ statusCode, error, message, path }`. Validation failures are `400`
 with a list of messages, a business rule broken by the current state is `409` (overlap, wrong
@@ -203,6 +204,12 @@ the events simply wait.
 inserts nothing and is skipped; a failure rolls both back, the offset isn't committed and Kafka
 redelivers. The effect is exactly-once even though delivery isn't.
 
+**Poison messages are dead-lettered, not retried forever.** kafkajs retries a message whose
+handler throws, and doesn't move past it. So the consumer validates every field of an event
+first, and anything malformed, or refused by the database for its data (SQLSTATE class 22 or 23,
+e.g. an unknown employee), goes to `dead_letter_events` with the error, and the offset moves on.
+Only errors worth retrying, such as the database being down, are thrown.
+
 **Ordering is per request, not global.** The partition key is the request id, so `submitted →
 approved → cancelled` for one request land on one partition, and a single relay publishes them in
 the order they were written. Two exceptions: a parked event doesn't hold back later events of
@@ -226,10 +233,13 @@ and groups by team, month and policy, so leave spanning two months lands in both
 thousands of requests a year. Past that I'd maintain a daily or monthly rollup table, written by
 another consumer of the same Kafka topic, and query that instead.
 
-**Kafka is optional at runtime.** Without `KAFKA_BROKERS` the API runs, the relay stays idle and
-the outbox fills up, which is what the tests and a quick local run want. The notifications
-consumer runs in the API process for simplicity; it only needs Kafka and the database, so it can
-move to its own deployment unchanged. Compose uses Kafka 3.9 in KRaft mode because kafkajs 2.2
+**Kafka is optional at runtime, and an outage doesn't take the API down.** Without
+`KAFKA_BROKERS` the relay stays idle and the outbox fills up, which is what the tests and a
+quick local run want. With it set but the broker unreachable, the API still starts and serves
+requests: the consumer connects in the background, retrying with backoff up to 30 seconds, the
+relay keeps retrying, and `/health` reports `"kafka": "connecting"` and the backlog. The
+notifications consumer runs in the API process for simplicity; it only needs Kafka and the
+database, so it can move to its own deployment unchanged. Compose uses Kafka 3.9 in KRaft mode because kafkajs 2.2
 uses protocol versions that Kafka 4.0 removed.
 
 ## Not done (yet)
@@ -238,7 +248,8 @@ uses protocol versions that Kafka 4.0 removed.
   working days are Monday to Friday.
 - A request can't span two calendar years; the API asks you to split it.
 - Published outbox rows are never purged, and replaying a parked event is a manual `UPDATE`.
-- Malformed messages are logged and skipped. A dead-letter topic would be better.
+- Dead-lettered messages and parked outbox events are kept, and counted in `/health`, but
+  nothing alerts on them or replays them.
 - Notifications are stored for the app to show; no email or push delivery.
 - Role changes take effect when the token expires. No refresh tokens, password reset or
   employee updates/deactivation.

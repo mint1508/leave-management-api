@@ -1,5 +1,6 @@
 import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_MANAGER, PEER, resetData, type TestContext, YEAR } from './helpers';
 import { parseLeaveEvent } from '../src/notifications/notification-rules';
+import { NotificationsConsumer } from '../src/notifications/notifications.consumer';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { MAX_ATTEMPTS, OUTBOX_STORE, OutboxRelay, type OutboxStore } from '../src/outbox/outbox-relay';
 import { countWorkingDays } from '../src/leave-requests/working-days';
@@ -121,6 +122,26 @@ describe('Outbox, notifications and reports (e2e)', () => {
       const forEmployee = await ctx.http().get('/notifications').set(auth(ctx, EMPLOYEE)).expect(200);
       expect(forEmployee.body.total).toBe(1);
       expect(forEmployee.body.items[0].type).toBe('leave_request.approved');
+    });
+
+    it('dead-letters an event the database refuses instead of retrying it forever', async () => {
+      await submitAndApprove(EMPLOYEE, monday(3), monday(3));
+      await relay.relayOnce();
+      const approved = ctx.publisher.sent[1];
+      // Well-formed, but about an employee this database doesn't know: the foreign key refuses it.
+      const event = JSON.parse(approved.value);
+      event.payload.employeeId = '00000000-0000-4000-8000-000000000000';
+      const message = { offset: '7', key: Buffer.from(approved.key), value: Buffer.from(JSON.stringify(event)) };
+
+      const consumer = ctx.app.get(NotificationsConsumer);
+      for (let delivery = 0; delivery < 2; delivery++) {
+        await consumer.process({ topic: 'leave-requests.v1', partition: 0, message: message as never });
+      }
+
+      const rows = await ctx.db.query(`SELECT message_offset, convert_from(value, 'UTF8')::jsonb ->> 'id' AS "eventId", error FROM dead_letter_events`);
+      expect(rows).toEqual([{ message_offset: '7', eventId: event.id, error: expect.stringMatching(/foreign key/) }]);
+      // The failed attempt rolled back its dedupe row, so nothing claims the event was processed.
+      expect(await ctx.db.query(`SELECT * FROM processed_events`)).toEqual([]);
     });
   });
 

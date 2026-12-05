@@ -1,22 +1,25 @@
 import { notificationsFor, parseLeaveEvent } from './notification-rules';
 import type { LeaveEvent, LeaveEventType } from '../outbox/events';
 
+const EMPLOYEE_ID = '7b0c9a4e-2222-4c1e-9d55-000000000001';
+const MANAGER_ID = '7b0c9a4e-2222-4c1e-9d55-000000000002';
+
 function event(type: LeaveEventType, overrides: Partial<LeaveEvent['payload']> = {}): LeaveEvent {
   return {
     id: '7b0c9a4e-1111-4c1e-9d55-000000000001',
     type,
     occurredAt: '2031-03-01T09:00:00.000Z',
     payload: {
-      requestId: 'req-1',
-      employeeId: 'emp-1',
+      requestId: '7b0c9a4e-3333-4c1e-9d55-000000000001',
+      employeeId: EMPLOYEE_ID,
       employeeName: 'An Vo',
-      managerId: 'mgr-1',
+      managerId: MANAGER_ID,
       policyCode: 'ANNUAL',
       startDate: '2031-03-03',
       endDate: '2031-03-05',
       days: 3,
       status: 'pending',
-      actorId: 'emp-1',
+      actorId: EMPLOYEE_ID,
       note: null,
       ...overrides,
     },
@@ -27,7 +30,7 @@ describe('notificationsFor', () => {
   it('tells the manager about a new request', () => {
     expect(notificationsFor(event('leave_request.submitted'))).toEqual([
       {
-        recipientId: 'mgr-1',
+        recipientId: MANAGER_ID,
         type: 'leave_request.submitted',
         message: 'An Vo requested 3 day(s) of ANNUAL leave (2031-03-03 to 2031-03-05)',
       },
@@ -36,7 +39,7 @@ describe('notificationsFor', () => {
 
   it('tells the employee about a decision, including the note', () => {
     const [n] = notificationsFor(event('leave_request.rejected', { note: 'Release week' }));
-    expect(n.recipientId).toBe('emp-1');
+    expect(n.recipientId).toBe(EMPLOYEE_ID);
     expect(n.message).toBe('Your request for 3 day(s) of ANNUAL leave (2031-03-03 to 2031-03-05) was rejected: Release week');
   });
 
@@ -51,17 +54,26 @@ describe('notificationsFor', () => {
 });
 
 describe('parseLeaveEvent', () => {
+  const approved = event('leave_request.approved');
+  const raw = (value: unknown) => JSON.stringify(value);
+
   it('parses a valid event', () => {
-    const raw = Buffer.from(JSON.stringify(event('leave_request.approved')));
-    expect(parseLeaveEvent(raw)?.type).toBe('leave_request.approved');
+    expect(parseLeaveEvent(Buffer.from(raw(approved)))?.type).toBe('leave_request.approved');
+    expect(parseLeaveEvent(raw(event('leave_request.submitted', { managerId: null, note: 'x' })))).not.toBeNull();
   });
 
   it.each([
     ['empty', null],
     ['not JSON', 'nope'],
-    ['unknown type', JSON.stringify({ ...event('leave_request.approved'), type: 'something.else' })],
-    ['missing id', JSON.stringify({ ...event('leave_request.approved'), id: undefined })],
-  ])('rejects %s', (_label, raw) => {
-    expect(parseLeaveEvent(raw)).toBeNull();
+    ['JSON null', 'null'],
+    ['unknown type', raw({ ...approved, type: 'something.else' })],
+    ['missing id', raw({ ...approved, id: undefined })],
+    ['an id that is not a uuid', raw({ ...approved, id: 'not-a-uuid' })],
+    ['a missing employeeId', raw({ ...approved, payload: { ...approved.payload, employeeId: undefined } })],
+    ['no payload', raw({ ...approved, payload: undefined })],
+    ['a malformed date', raw({ ...approved, payload: { ...approved.payload, startDate: '3 March' } })],
+    ['zero days', raw({ ...approved, payload: { ...approved.payload, days: 0 } })],
+  ])('rejects %s', (_label, value) => {
+    expect(parseLeaveEvent(value)).toBeNull();
   });
 });

@@ -24,6 +24,6 @@ export class NotificationsController {
   imports: [TypeOrmModule.forFeature([Notification])],
   controllers: [NotificationsController],
   providers: [NotificationsService, NotificationsConsumer],
-  exports: [NotificationsService],
+  exports: [NotificationsService, NotificationsConsumer],
 })
 export class NotificationsModule {}

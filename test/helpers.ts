@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import type { INestApplication, LogLevel } from '@nestjs/common';
 import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -46,10 +46,11 @@ export interface TestContext {
 }
 
 /**
- * Boots the real AppModule against the test database, with Kafka swapped for a fake publisher.
- * The relay's poller is off: tests call relayOnce() themselves, so nothing races them.
+ * Boots the real AppModule against the test database. Kafka is swapped for a fake publisher unless
+ * `env` sets KAFKA_BROKERS. The relay's poller is off: tests call relayOnce() themselves, so
+ * nothing races them.
  */
-export async function createTestApp(): Promise<TestContext> {
+export async function createTestApp(env: Record<string, string> = {}, logger: LogLevel[] | false = ['error']): Promise<TestContext> {
   const publisher = new FakePublisher();
   const config = loadConfig({
     ...process.env,
@@ -57,15 +58,13 @@ export async function createTestApp(): Promise<TestContext> {
     JWT_SECRET: 'test-secret',
     KAFKA_BROKERS: '',
     OUTBOX_RELAY_ENABLED: 'false',
+    ...env,
   });
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-    .overrideProvider(APP_CONFIG)
-    .useValue(config)
-    .overrideProvider(EVENT_PUBLISHER)
-    .useValue(publisher)
-    .compile();
-  const app = configureApp(moduleRef.createNestApplication({ logger: ['error'] }));
+  let builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(APP_CONFIG).useValue(config);
+  if (!config.kafka.brokers.length) builder = builder.overrideProvider(EVENT_PUBLISHER).useValue(publisher);
+  const moduleRef = await builder.compile();
+  const app = configureApp(moduleRef.createNestApplication({ logger }));
   // Listen once on an explicit IPv4 address. Letting supertest bind port 0 per request can
   // collide with another local process holding the same port number on the other IP family.
   await app.listen(0, '127.0.0.1');
@@ -88,7 +87,7 @@ export async function createTestApp(): Promise<TestContext> {
 
 /** Fresh seeded reference data and fresh tokens. */
 export async function resetData(ctx: TestContext): Promise<void> {
-  const tables = ['notifications', 'processed_events', 'outbox_events', 'leave_requests', 'leave_balances', 'leave_policies', 'employees', 'teams'];
+  const tables = ['dead_letter_events', 'notifications', 'processed_events', 'outbox_events', 'leave_requests', 'leave_balances', 'leave_policies', 'employees', 'teams'];
   await ctx.db.query(`TRUNCATE ${tables.join(', ')} CASCADE`);
   ctx.publisher.sent = [];
   ctx.publisher.fail = false;

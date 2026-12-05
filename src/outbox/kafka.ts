@@ -1,5 +1,5 @@
 import { Global, Logger, Module } from '@nestjs/common';
-import { Kafka, logLevel, Partitioners, type Producer } from 'kafkajs';
+import { Kafka, logLevel, Partitioners, type Producer, type RetryOptions } from 'kafkajs';
 import { EVENT_PUBLISHER, type EventPublisher, MessagesRejectedError, type OutboundMessage } from './outbox-relay';
 import { APP_CONFIG, type AppConfig } from '../config';
 
@@ -40,6 +40,21 @@ export class KafkaPublisher implements EventPublisher {
   }
 }
 
+export function createKafka({ kafka }: AppConfig, retry?: RetryOptions): Kafka {
+  const logger = new Logger('Kafka');
+  return new Kafka({
+    clientId: kafka.clientId,
+    brokers: kafka.brokers,
+    retry,
+    logLevel: logLevel.WARN,
+    logCreator: () => ({ level, log }) => {
+      const text = `${log.message}${log.error ? `: ${log.error}` : ''}`;
+      if (level <= logLevel.ERROR) logger.error(text);
+      else logger.warn(text);
+    },
+  });
+}
+
 /**
  * Creates the topic if it is missing, so `docker compose up` works on an empty broker. In a real
  * environment topics would be owned by infrastructure code, with partitions and retention set there.
@@ -65,20 +80,7 @@ export async function ensureTopic(kafka: Kafka, topic: string): Promise<void> {
     {
       provide: KAFKA,
       inject: [APP_CONFIG],
-      useFactory: ({ kafka }: AppConfig): Kafka | null => {
-        if (kafka.brokers.length === 0) return null;
-        const logger = new Logger('Kafka');
-        return new Kafka({
-          clientId: kafka.clientId,
-          brokers: kafka.brokers,
-          logLevel: logLevel.WARN,
-          logCreator: () => ({ level, log }) => {
-            const text = `${log.message}${log.error ? `: ${log.error}` : ''}`;
-            if (level <= logLevel.ERROR) logger.error(text);
-            else logger.warn(text);
-          },
-        });
-      },
+      useFactory: (config: AppConfig): Kafka | null => (config.kafka.brokers.length ? createKafka(config) : null),
     },
     {
       provide: EVENT_PUBLISHER,

@@ -7,7 +7,16 @@ import type { AuthUser } from '../auth/auth-user';
 import { type Page, type PageQuery, toPage } from '../common/pagination';
 import type { LeaveEvent } from '../outbox/events';
 
-const CONSUMER = 'notifications';
+export const CONSUMER = 'notifications';
+
+export interface DeadLetter {
+  topic: string;
+  partition: number;
+  offset: string;
+  key: Buffer | null;
+  value: Buffer | null;
+  error: string;
+}
 
 @Injectable()
 export class NotificationsService {
@@ -34,6 +43,15 @@ export class NotificationsService {
       if (rows.length) await manager.insert(Notification, rows);
       return true;
     });
+  }
+
+  /** Keeps a message that can never be processed. Idempotent, since the same offset may be redelivered. */
+  async deadLetter(m: DeadLetter): Promise<void> {
+    await this.dataSource.query(
+      `INSERT INTO dead_letter_events (consumer, topic, partition, message_offset, key, value, error)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+      [CONSUMER, m.topic, m.partition, m.offset, m.key, m.value, m.error],
+    );
   }
 
   async listFor(user: AuthUser, query: PageQuery): Promise<Page<Notification>> {
