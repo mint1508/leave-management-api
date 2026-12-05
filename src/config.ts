@@ -7,6 +7,8 @@ export interface AppConfig {
   jwtTtlSeconds: number;
   kafka: { brokers: string[]; topic: string; clientId: string };
   outboxPollMs: number;
+  /** Off for instances that shouldn't publish (all but one, if strict ordering matters) and in tests. */
+  outboxRelayEnabled: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -27,5 +29,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       clientId: env.KAFKA_CLIENT_ID ?? 'leave-management-api',
     },
     outboxPollMs: Number(env.OUTBOX_POLL_MS ?? 1000),
+    outboxRelayEnabled: env.OUTBOX_RELAY_ENABLED !== 'false',
   };
 }

@@ -9,7 +9,7 @@ import { APP_CONFIG, loadConfig } from '../src/config';
 import { DEMO_PASSWORD, seedReferenceData } from '../src/database/seed';
 import { Employee } from '../src/employees/employee.entity';
 import { LeavePolicy } from '../src/leave-policies/leave-policy.entity';
-import { EVENT_PUBLISHER, type EventPublisher, type OutboundMessage } from '../src/outbox/outbox-relay';
+import { EVENT_PUBLISHER, type EventPublisher, MessagesRejectedError, type OutboundMessage } from '../src/outbox/outbox-relay';
 
 /** The suite wipes this database, so refuse anything that isn't obviously a test database. */
 export function testDatabaseUrl(): string {
@@ -23,9 +23,12 @@ export function testDatabaseUrl(): string {
 export class FakePublisher implements EventPublisher {
   sent: OutboundMessage[] = [];
   fail = false;
+  /** Message keys (request ids) the broker refuses, as it would a message that is too large. */
+  rejectKeys = new Set<string>();
 
   async publish(_topic: string, messages: OutboundMessage[]): Promise<void> {
     if (this.fail) throw new Error('broker unavailable');
+    if (messages.some((m) => this.rejectKeys.has(m.key))) throw new MessagesRejectedError('message too large');
     this.sent.push(...messages);
   }
 
@@ -42,10 +45,19 @@ export interface TestContext {
   annualPolicyId: string;
 }
 
-/** Boots the real AppModule against the test database, with Kafka swapped for a fake publisher. */
+/**
+ * Boots the real AppModule against the test database, with Kafka swapped for a fake publisher.
+ * The relay's poller is off: tests call relayOnce() themselves, so nothing races them.
+ */
 export async function createTestApp(): Promise<TestContext> {
   const publisher = new FakePublisher();
-  const config = loadConfig({ ...process.env, DATABASE_URL: testDatabaseUrl(), JWT_SECRET: 'test-secret', KAFKA_BROKERS: '' });
+  const config = loadConfig({
+    ...process.env,
+    DATABASE_URL: testDatabaseUrl(),
+    JWT_SECRET: 'test-secret',
+    KAFKA_BROKERS: '',
+    OUTBOX_RELAY_ENABLED: 'false',
+  });
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(APP_CONFIG)
@@ -80,6 +92,7 @@ export async function resetData(ctx: TestContext): Promise<void> {
   await ctx.db.query(`TRUNCATE ${tables.join(', ')} CASCADE`);
   ctx.publisher.sent = [];
   ctx.publisher.fail = false;
+  ctx.publisher.rejectKeys.clear();
   await seedReferenceData(ctx.db);
 
   for (const e of await ctx.db.getRepository(Employee).find()) {

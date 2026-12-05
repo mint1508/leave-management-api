@@ -66,7 +66,7 @@ In Swagger: `POST /auth/login`, copy `accessToken`, click **Authorize**.
                    │   INSERT INTO outbox_events …                                          │
                    └───────────────────────────────────────────────────────────────────────┘
                                          │
-                 OutboxRelay (poll, FOR UPDATE SKIP LOCKED)
+                 OutboxRelay (claim: SKIP LOCKED + lease; publish outside any transaction)
                                          │  key = request id
                                          ▼
                               Kafka  leave-requests.v1
@@ -186,18 +186,30 @@ its own entitlement, so a lowered cap can't leave anyone with a negative balance
 **Transactional outbox, not a direct publish.** Publishing to Kafka inside the request has two
 failure modes: the DB commits and the publish fails (an approval nobody hears about), or the
 publish succeeds and the DB rolls back (a notification for something that didn't happen). The
-event row commits with the state change or not at all. A relay polls `outbox_events` with
-`FOR UPDATE SKIP LOCKED`, publishes, then marks rows published, which gives **at-least-once**
-delivery: a crash after Kafka acks but before the commit sends the batch again.
+event row commits with the state change or not at all. The relay claims a batch in one short
+statement (`FOR UPDATE SKIP LOCKED`, setting a 60-second lease in `locked_until`), publishes
+with no transaction or row lock held, then marks the rows published. That gives
+**at-least-once** delivery: a crash after Kafka acks but before the rows are marked sends them
+again once the lease runs out.
+
+**Poison events are parked; outages are waited out.** If Kafka refuses a batch (too large,
+invalid), the relay sends one event at a time until one is accepted, so only the event at fault
+is charged an attempt. After 5 it gets `parked_at` and `last_error`, and the relay moves on. A
+broker that is down or unreachable is not the event's fault: those failures never count, and
+the events simply wait.
 
 **Idempotent consumer.** The consumer inserts `(consumer, event_id)` into `processed_events` with
 `ON CONFLICT DO NOTHING` in the same transaction as the notifications it writes. A duplicate
 inserts nothing and is skipped; a failure rolls both back, the offset isn't committed and Kafka
 redelivers. The effect is exactly-once even though delivery isn't.
 
-**Partition key is the request id**, so `submitted → approved → cancelled` for one request stay
-in order on one partition. Employee id would also work, and would order across all of a
-person's requests, but nothing here needs that.
+**Ordering is per request, not global.** The partition key is the request id, so `submitted →
+approved → cancelled` for one request land on one partition, and a single relay publishes them in
+the order they were written. Two exceptions: a parked event doesn't hold back later events of
+the same request, and with several relays two batches can reach Kafka in either order
+(`OUTBOX_RELAY_ENABLED=false` on all instances but one avoids that). Across requests there is no
+order and nothing needs one; keying by employee id would order a person's requests, but nothing
+needs that either.
 
 **Two layers of access control.** `@Roles()` plus a global guard handles the coarse rule
 ("only managers and HR can approve"). Whether *this* manager may approve *this* request depends on
@@ -225,9 +237,7 @@ uses protocol versions that Kafka 4.0 removed.
 - Public holidays, half days and per-office time zones. Dates are calendar dates in UTC and
   working days are Monday to Friday.
 - A request can't span two calendar years; the API asks you to split it.
-- With several API instances, `SKIP LOCKED` keeps relays from double-publishing, but two batches
-  can reach Kafka out of order. Run one relay (a leader-elected worker or a separate deployment)
-  if strict ordering matters. Published outbox rows are never purged.
+- Published outbox rows are never purged, and replaying a parked event is a manual `UPDATE`.
 - Malformed messages are logged and skipped. A dead-letter topic would be better.
 - Notifications are stored for the app to show; no email or push delivery.
 - Role changes take effect when the token expires. No refresh tokens, password reset or

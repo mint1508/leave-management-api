@@ -1,7 +1,7 @@
 import { auth, createTestApp, EMPLOYEE, HR, MANAGER, monday, OTHER_MANAGER, PEER, resetData, type TestContext, YEAR } from './helpers';
 import { parseLeaveEvent } from '../src/notifications/notification-rules';
 import { NotificationsService } from '../src/notifications/notifications.service';
-import { OutboxRelay } from '../src/outbox/outbox-relay';
+import { MAX_ATTEMPTS, OUTBOX_STORE, OutboxRelay, type OutboxStore } from '../src/outbox/outbox-relay';
 import { countWorkingDays } from '../src/leave-requests/working-days';
 
 describe('Outbox, notifications and reports (e2e)', () => {
@@ -43,13 +43,55 @@ describe('Outbox, notifications and reports (e2e)', () => {
       expect(unpublished).toBe(0);
     });
 
-    it('rolls back the batch when the broker fails', async () => {
+    it('gives the batch back when the broker is down, and sends it on the next run', async () => {
       await submitAndApprove(EMPLOYEE, monday(3), monday(3));
       ctx.publisher.fail = true;
 
       await expect(relay.relayOnce()).rejects.toThrow('broker unavailable');
-      const [{ unpublished }] = await ctx.db.query(`SELECT count(*)::int AS unpublished FROM outbox_events WHERE published_at IS NULL`);
-      expect(unpublished).toBe(2);
+      const rows = await ctx.db.query(`SELECT published_at, locked_until, attempts, last_error FROM outbox_events`);
+      expect(rows).toEqual([
+        { published_at: null, locked_until: null, attempts: 0, last_error: 'broker unavailable' },
+        { published_at: null, locked_until: null, attempts: 0, last_error: 'broker unavailable' },
+      ]);
+
+      ctx.publisher.fail = false;
+      expect(await relay.relayOnce()).toBe(2);
+    });
+
+    it('parks events Kafka keeps rejecting and carries on with the rest', async () => {
+      const bad = await submitAndApprove(EMPLOYEE, monday(3), monday(3));
+      const good = await submitAndApprove(PEER, monday(3), monday(3));
+      ctx.publisher.rejectKeys.add(bad);
+
+      for (let tick = 0; tick < 30; tick++) {
+        if ((await relay.relayOnce().catch(() => -1)) === 0) break;
+      }
+
+      expect(ctx.publisher.sent.map((m) => m.key)).toEqual([good, good]);
+      const rows = await ctx.db.query(
+        `SELECT aggregate_id AS "requestId", published_at IS NOT NULL AS published, parked_at IS NOT NULL AS parked, attempts
+           FROM outbox_events ORDER BY created_at`,
+      );
+      expect(rows).toEqual([
+        { requestId: bad, published: false, parked: true, attempts: MAX_ATTEMPTS },
+        { requestId: bad, published: false, parked: true, attempts: MAX_ATTEMPTS },
+        { requestId: good, published: true, parked: false, attempts: 0 },
+        { requestId: good, published: true, parked: false, attempts: 0 },
+      ]);
+    });
+
+    it('lets concurrent relays claim different rows, and keeps claimed rows leased', async () => {
+      await submitAndApprove(EMPLOYEE, monday(3), monday(3));
+      await submitAndApprove(PEER, monday(3), monday(3));
+      const store = ctx.app.get<OutboxStore>(OUTBOX_STORE);
+
+      const [a, b] = await Promise.all([store.claim(2), store.claim(2)]);
+      const ids = [...a, ...b].map((e) => e.id);
+      expect(new Set(ids).size).toBe(4);
+      expect(await store.claim(10)).toEqual([]);
+
+      await store.release(ids, 'shutting down', false);
+      expect(await store.claim(10)).toHaveLength(4);
     });
 
     it('does not record events for a change that rolled back', async () => {

@@ -7,6 +7,7 @@ import { LeaveRequest } from '../leave-requests/leave-request.entity';
 import { Notification } from '../notifications/notification.entity';
 import { OutboxEvent } from '../outbox/outbox-event.entity';
 import { InitialSchema1796428800000 } from './migrations/1796428800000-InitialSchema';
+import { OutboxRetries1796515200000 } from './migrations/1796515200000-OutboxRetries';
 
 export const entities = [Team, Employee, LeavePolicy, LeaveBalance, LeaveRequest, OutboxEvent, Notification];
 
@@ -15,7 +16,7 @@ export function dataSourceOptions(url: string): DataSourceOptions {
     type: 'postgres',
     url,
     entities,
-    migrations: [InitialSchema1796428800000],
+    migrations: [InitialSchema1796428800000, OutboxRetries1796515200000],
     synchronize: false,
   };
 }

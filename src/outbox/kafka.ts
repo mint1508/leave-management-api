@@ -1,6 +1,6 @@
 import { Global, Logger, Module } from '@nestjs/common';
 import { Kafka, logLevel, Partitioners, type Producer } from 'kafkajs';
-import { EVENT_PUBLISHER, type EventPublisher, type OutboundMessage } from './outbox-relay';
+import { EVENT_PUBLISHER, type EventPublisher, MessagesRejectedError, type OutboundMessage } from './outbox-relay';
 import { APP_CONFIG, type AppConfig } from '../config';
 
 export const KAFKA = Symbol('KAFKA');
@@ -23,8 +23,16 @@ export class KafkaPublisher implements EventPublisher {
       this.connected = undefined;
       throw err;
     });
-    await this.connected;
-    await this.producer.send({ topic, acks: -1, messages });
+    try {
+      await this.connected;
+      await this.producer.send({ topic, acks: -1, messages });
+    } catch (err) {
+      // kafkajs retries connection and leadership errors itself and then gives up with
+      // NumberOfRetriesExceeded; that means the broker is unwell. Any other error is a refusal.
+      const { name, retriable } = err as { name?: string; retriable?: boolean };
+      if (name === 'KafkaJSNumberOfRetriesExceeded' || retriable) throw err;
+      throw new MessagesRejectedError(err instanceof Error ? err.message : String(err), { cause: err });
+    }
   }
 
   async disconnect(): Promise<void> {
