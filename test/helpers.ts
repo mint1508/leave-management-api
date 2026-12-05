@@ -1,0 +1,112 @@
+import type { INestApplication } from '@nestjs/common';
+import type { AddressInfo } from 'node:net';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { APP_CONFIG, loadConfig } from '../src/config';
+import { DEMO_PASSWORD, seedReferenceData } from '../src/database/seed';
+import { Employee } from '../src/employees/employee.entity';
+import { LeavePolicy } from '../src/leave-policies/leave-policy.entity';
+import { EVENT_PUBLISHER, type EventPublisher, type OutboundMessage } from '../src/outbox/outbox-relay';
+
+/** The suite wipes this database, so refuse anything that isn't obviously a test database. */
+export function testDatabaseUrl(): string {
+  const url = process.env.DATABASE_URL ?? 'postgres://localhost:5432/leave_test';
+  if (!new URL(url).pathname.includes('test')) {
+    throw new Error(`Refusing to run integration tests against ${url}: database name must contain "test"`);
+  }
+  return url;
+}
+
+export class FakePublisher implements EventPublisher {
+  sent: OutboundMessage[] = [];
+  fail = false;
+
+  async publish(_topic: string, messages: OutboundMessage[]): Promise<void> {
+    if (this.fail) throw new Error('broker unavailable');
+    this.sent.push(...messages);
+  }
+
+  async disconnect(): Promise<void> {}
+}
+
+export interface TestContext {
+  app: INestApplication;
+  db: DataSource;
+  publisher: FakePublisher;
+  http: () => ReturnType<typeof request>;
+  tokens: Record<string, string>;
+  ids: Record<string, string>;
+  annualPolicyId: string;
+}
+
+/** Boots the real AppModule against the test database, with Kafka swapped for a fake publisher. */
+export async function createTestApp(): Promise<TestContext> {
+  const publisher = new FakePublisher();
+  const config = loadConfig({ ...process.env, DATABASE_URL: testDatabaseUrl(), JWT_SECRET: 'test-secret', KAFKA_BROKERS: '' });
+
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(APP_CONFIG)
+    .useValue(config)
+    .overrideProvider(EVENT_PUBLISHER)
+    .useValue(publisher)
+    .compile();
+  const app = configureApp(moduleRef.createNestApplication({ logger: ['error'] }));
+  // Listen once on an explicit IPv4 address. Letting supertest bind port 0 per request can
+  // collide with another local process holding the same port number on the other IP family.
+  await app.listen(0, '127.0.0.1');
+  const { port } = app.getHttpServer().address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const db = app.get(DataSource);
+  const ctx: TestContext = {
+    app,
+    db,
+    publisher,
+    http: () => request(baseUrl),
+    tokens: {},
+    ids: {},
+    annualPolicyId: '',
+  };
+  await resetData(ctx);
+  return ctx;
+}
+
+/** Fresh seeded reference data and fresh tokens. */
+export async function resetData(ctx: TestContext): Promise<void> {
+  const tables = ['notifications', 'processed_events', 'outbox_events', 'leave_requests', 'leave_balances', 'leave_policies', 'employees', 'teams'];
+  await ctx.db.query(`TRUNCATE ${tables.join(', ')} CASCADE`);
+  ctx.publisher.sent = [];
+  ctx.publisher.fail = false;
+  await seedReferenceData(ctx.db);
+
+  for (const e of await ctx.db.getRepository(Employee).find()) {
+    const res = await ctx.http().post('/auth/login').send({ email: e.email, password: DEMO_PASSWORD });
+    if (res.status !== 200) throw new Error(`login failed for ${e.email}: ${res.status} ${JSON.stringify(res.body)}`);
+    ctx.tokens[e.email] = res.body.accessToken;
+    ctx.ids[e.email] = e.id;
+  }
+  ctx.annualPolicyId = (await ctx.db.getRepository(LeavePolicy).findOneByOrFail({ code: 'ANNUAL' })).id;
+}
+
+export function auth(ctx: TestContext, email: string): { Authorization: string } {
+  return { Authorization: `Bearer ${ctx.tokens[email]}` };
+}
+
+/** Dates in next calendar year, so the tests never hit "cannot start in the past". */
+export const YEAR = new Date().getUTCFullYear() + 1;
+
+/** The n-th (0-based) Monday of `month` in YEAR, as YYYY-MM-DD, plus `offsetDays`. */
+export function monday(month: number, n = 0, offsetDays = 0): string {
+  const d = new Date(Date.UTC(YEAR, month - 1, 1));
+  d.setUTCDate(1 + ((8 - d.getUTCDay()) % 7) + 7 * n + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+export const EMPLOYEE = 'employee@example.com';
+export const PEER = 'bao.le@example.com';
+export const MANAGER = 'manager@example.com';
+export const OTHER_MANAGER = 'support.lead@example.com';
+export const HR = 'hr@example.com';
