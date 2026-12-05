@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest",
-    "test:e2e": "jest --config test/jest-e2e.config.js --runInBand"
+    "test:e2e": "jest --config test/jest-e2e.config.js --runInBand",
+    "loadtest": "node scripts/loadtest.mjs"
   },
   "dependencies": {
     "@nestjs/common": "11.2.12",

@@ -57,5 +57,6 @@ jobs:
           node-version: 24
       - run: docker compose up -d --build --wait
       - run: ./scripts/demo.sh
+      - run: node scripts/loadtest.mjs
       - if: failure()
         run: docker compose logs
