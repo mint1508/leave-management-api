@@ -239,9 +239,9 @@ The API refuses to start with a JWT secret that appears in this repository unles
 hash when the email is unknown, so response time doesn't reveal which accounts exist.
 
 **Hand-written SQL migrations.** `synchronize` is off. The schema relies on things TypeORM's
-diffing doesn't model well (an exclusion constraint, partial indexes, check constraints), so the
-migration is plain SQL. The integration tests build their schema from it, so a broken migration
-fails CI.
+diffing doesn't model well (an exclusion constraint, partial indexes, check constraints), so
+migrations are plain SQL, and a schema change is a new migration rather than an edit to an old
+one. The integration tests build their schema from them, so a broken migration fails CI.
 
 **Reporting in SQL.** `generate_series` expands each approved request into days, drops weekends
 and groups by team, month and policy, so leave spanning two months lands in both. The days are
@@ -256,17 +256,17 @@ quick local run want. With it set but the broker unreachable, the API still star
 requests: the consumer connects in the background, retrying with backoff up to 30 seconds, the
 relay keeps retrying, and `/health` reports `"kafka": "connecting"` and the backlog. The
 notifications consumer runs in the API process for simplicity; it only needs Kafka and the
-database, so it can move to its own deployment unchanged. Compose uses Kafka 3.9 in KRaft mode because kafkajs 2.2
-uses protocol versions that Kafka 4.0 removed.
+database, so it can move to its own deployment unchanged. Compose uses Kafka 3.9 in KRaft mode
+because kafkajs 2.2 uses protocol versions that Kafka 4.0 removed.
 
 ## Not done (yet)
 
 - Public holidays, half days and per-office time zones. Dates are calendar dates in UTC and
   working days are Monday to Friday.
 - A request can't span two calendar years; the API asks you to split it.
-- Published outbox rows are never purged, and replaying a parked event is a manual `UPDATE`.
-- Dead-lettered messages and parked outbox events are kept, and counted in `/health`, but
-  nothing alerts on them or replays them.
+- Published outbox rows are never purged.
+- Parked outbox events show up in `/health`, dead-lettered messages only in their table. Nothing
+  alerts on either, and replaying them is a manual job.
 - Notifications are stored for the app to show; no email or push delivery.
 - Role changes take effect when the token expires. No refresh tokens, password reset or
   employee updates/deactivation.
